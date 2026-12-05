@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.24@sha256:87999aa3d42bdc6bea60565083ee17e86d1f3339802f543c0d03998580f9cb89
-FROM node:24-trixie-slim@sha256:54f84b4cf8432b21aaffd5d3ce8d41e12cea0d10d33c09d2f3c9879d49d6b446 AS node
+FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS node
 
-FROM golang:1.27-trixie@sha256:c65ecfe613b539ac74c62a4c3b2c27e8f8a6076384c8f27e8a3c0f3be17cc385 AS go-tools-base
+FROM golang:1.27-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS go-tools-base
 ARG GO_LICENSES_VERSION=2.0.1
 ARG GO_JOSE_VERSION=4.1.9
 ENV GOTOOLCHAIN=local
@@ -11,8 +11,8 @@ RUN --mount=type=cache,id=go-licenses-mod,target=/go/pkg/mod,sharing=locked \
     GOBIN=/usr/local/bin go install "github.com/google/go-licenses/v2@v${GO_LICENSES_VERSION}"
 
 FROM go-tools-base AS terraform-builder
-ARG TERRAFORM_VERSION=1.17.1
-ARG TERRAFORM_COMMIT=ff6329e4c2a159b46ec2b73d36bfa3d0ef6560c9
+ARG TERRAFORM_VERSION=1.17.3
+ARG TERRAFORM_COMMIT=ae1d170d0a48b0b5f70666c43d6d190c9ca49b55
 WORKDIR /src/terraform
 RUN --mount=type=cache,id=terraform-go-mod,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=terraform-go-build,target=/root/.cache/go-build,sharing=locked \
@@ -30,9 +30,9 @@ RUN --mount=type=cache,id=terraform-go-mod,target=/go/pkg/mod,sharing=locked \
     && go-licenses report . --ignore github.com/hashicorp/terraform > /terraform-go-licenses.csv
 
 FROM go-tools-base AS tflint-builder
-ARG TFLINT_VERSION=0.65.0
-ARG TFLINT_COMMIT=502b6a3849534fe5518177d105a8db616b09b74d
-ARG TFLINT_REKOR_VERSION=1.5.5
+ARG TFLINT_VERSION=0.66.0
+ARG TFLINT_COMMIT=682cb3563394ecef93f0974fc19588ba3a1afcdb
+ARG TFLINT_REKOR_VERSION=1.6.5
 WORKDIR /src/tflint
 RUN --mount=type=cache,id=tflint-go-mod,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=tflint-go-build,target=/root/.cache/go-build,sharing=locked \
@@ -57,7 +57,7 @@ RUN --mount=type=cache,id=tflint-go-mod,target=/go/pkg/mod,sharing=locked \
     && go-licenses report . --ignore github.com/terraform-linters/tflint > /tflint-go-licenses.csv
 
 FROM go-tools-base AS terraform-docs-builder
-ARG TERRAFORM_DOCS_COMMIT=9d4455198941806aa02ec14369de030cda2c2b59
+ARG TERRAFORM_DOCS_COMMIT=d73141fa37317d84d924366385fb2a8552c0812b
 WORKDIR /src/terraform-docs
 RUN --mount=type=cache,id=terraform-docs-go-mod,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=terraform-docs-go-build,target=/root/.cache/go-build,sharing=locked \
@@ -65,7 +65,7 @@ RUN --mount=type=cache,id=terraform-docs-go-mod,target=/go/pkg/mod,sharing=locke
     && git remote add origin https://github.com/terraform-docs/terraform-docs.git \
     && git fetch --depth 1 origin "${TERRAFORM_DOCS_COMMIT}" \
     && git checkout --detach FETCH_HEAD \
-    && go get golang.org/x/crypto@v0.58.0 golang.org/x/net@v0.62.0 google.golang.org/grpc@v1.83.2 \
+    && go get golang.org/x/crypto@v0.60.0 golang.org/x/net@v0.63.0 google.golang.org/grpc@v1.83.2 \
     && go mod verify \
     && CGO_ENABLED=0 go build -trimpath \
       -ldflags="-s -w -X github.com/terraform-docs/terraform-docs/internal/version.commit=${TERRAFORM_DOCS_COMMIT}" \
@@ -73,8 +73,8 @@ RUN --mount=type=cache,id=terraform-docs-go-mod,target=/go/pkg/mod,sharing=locke
     && go-licenses report . > /terraform-docs-go-licenses.csv
 
 FROM go-tools-base AS terragrunt-builder
-ARG TERRAGRUNT_VERSION=1.2.1
-ARG TERRAGRUNT_COMMIT=ed85b42a24b52494212b622cd45cb349cec53a3b
+ARG TERRAGRUNT_VERSION=1.2.4
+ARG TERRAGRUNT_COMMIT=b0230d614048a6e8a57391b7ae50338cc44e0fbf
 WORKDIR /src/terragrunt
 RUN --mount=type=cache,id=terragrunt-go-mod,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=terragrunt-go-build,target=/root/.cache/go-build,sharing=locked \
@@ -89,20 +89,20 @@ RUN --mount=type=cache,id=terragrunt-go-mod,target=/go/pkg/mod,sharing=locked \
       -o /terragrunt . \
     && go-licenses report . > /terragrunt-go-licenses.csv
 
-FROM python:3.14-slim-trixie@sha256:cd89c30eda26ee911a4611b18680086e0ea42e6f5f8cbe653d07fa7958c9cec8
+FROM python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
 ARG TARGETARCH
 ARG USERNAME=devuser
 ARG USER_UID=1000
 ARG USER_GID=1000
-ARG GH_VERSION=2.103.3
-ARG AWS_CLI_VERSION=2.39.3
-ARG NPM_VERSION=12.2.2
-ARG GH_SHA256_AMD64=4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d
-ARG GH_SHA256_ARM64=ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306ce63
-ARG AWS_CLI_SHA256_AMD64=14cb35809ad7547dd3c69fa9899a3975fbd850b6a6791f3fe264856490cd9a63
-ARG AWS_CLI_SHA256_ARM64=f6eb845fbacb11bee87de3f5fbe8043773cbe89d0414607b44b71e216eb9226b
-ARG OH_MY_ZSH_COMMIT=17a2b4c3a5855524ad4772a17ada0dc474e2fdf3
+ARG GH_VERSION=2.106.1
+ARG AWS_CLI_VERSION=2.43.3
+ARG NPM_VERSION=12.2.3
+ARG GH_SHA256_AMD64=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+ARG GH_SHA256_ARM64=b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
+ARG AWS_CLI_SHA256_AMD64=9308a3d27aa5f34985ed59ff79bfd29b5378d407eee9d507f86e8f8da5a17919
+ARG AWS_CLI_SHA256_ARM64=e73c277e4e1f3e374092915ab9eaff6622578fae64ea4bb27dbdf073acf20ca7
+ARG OH_MY_ZSH_COMMIT=2dee1cb94f5221de0bc13f4f3fa3680d58207f9e
 ARG ZSH_AUTOSUGGESTIONS_COMMIT=85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5
 ARG ZSH_SYNTAX_HIGHLIGHTING_COMMIT=e6683f20e5c38d3e5447f45845d04ddda75d0f23
 
