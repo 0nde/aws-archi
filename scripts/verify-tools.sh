@@ -30,8 +30,8 @@ python -m pip --version
 python -m pylint --version
 cfn-lint --version
 ssh -V
-# CVE-2026-60002 affects the client before OpenSSH 10.4.
-dpkg --compare-versions "$(dpkg-query -W -f='${Version}' openssh-client)" ge '1:10.4'
+# Keep the fixes for CVE-2026-60002 and CVE-2026-106583.
+dpkg --compare-versions "$(dpkg-query -W -f='${Version}' openssh-client)" ge '1:10.6'
 
 # Regression checks for CVE-2026-42504 and CVE-2026-48702. Go binaries retain
 # their toolchain and module build information even when stripped.
@@ -68,6 +68,23 @@ test -s /usr/share/licenses/aws-archi/go-dependencies/terragrunt-go-licenses.csv
 
 temporary="$(mktemp -d)"
 trap 'rm -rf "$temporary"' EXIT
+
+# Exercise npm's bundled glob, minimatch, tar and selector parser offline.
+(
+  export npm_config_offline=true npm_config_audit=false npm_config_fund=false
+  cd "$temporary"
+  mkdir package consumer
+  printf '%s\n' '{"name":"archi-smoke","version":"1.0.0","files":["lib/*.js"]}' > package/package.json
+  mkdir package/lib
+  echo 'module.exports = 42' > package/lib/test.js
+  npm pack ./package --ignore-scripts --silent
+  cd consumer
+  echo '{"name":"consumer","version":"1.0.0","private":true}' > package.json
+  npm install --ignore-scripts ../archi-smoke-1.0.0.tgz
+  npm ci --ignore-scripts
+  npm query '[name=archi-smoke]' | jq -e 'length == 1 and .[0].version == "1.0.0"' >/dev/null
+  node -e 'if (require("archi-smoke/lib/test") !== 42) process.exit(1)'
+)
 
 cat >"$temporary/main.tf" <<'EOF'
 terraform {
