@@ -29,6 +29,9 @@ python --version
 python -m pip --version
 python -m pylint --version
 cfn-lint --version
+ssh -V
+# CVE-2026-60002 affects the client before OpenSSH 10.4.
+dpkg --compare-versions "$(dpkg-query -W -f='${Version}' openssh-client)" ge '1:10.4'
 
 # Regression checks for CVE-2026-42504 and CVE-2026-48702. Go binaries retain
 # their toolchain and module build information even when stripped.

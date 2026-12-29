@@ -139,16 +139,18 @@ COPY --from=terragrunt-builder /terragrunt-go-licenses.csv /usr/share/licenses/a
 
 # Debian package versions intentionally follow the patched Trixie repositories;
 # pinning exact revisions here would prevent the weekly security rebuild from updating them.
+# Select only openssh-client from backports for the 10.4+ host-key rekey fix.
 ARG RUNTIME_REFRESH=stable
 # hadolint ignore=DL3008
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     test -n "${RUNTIME_REFRESH}" \
     && sed -i 's|^URIs: http://deb.debian.org/|URIs: https://deb.debian.org/|' /etc/apt/sources.list.d/debian.sources \
+    && echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie-backports main' > /etc/apt/sources.list.d/backports.list \
     && apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
-      bash-completion ca-certificates curl git jq less openssh-client procps \
+      bash-completion ca-certificates curl git jq less openssh-client/trixie-backports procps \
       shellcheck sudo unzip zsh \
     && groupadd --gid "${USER_GID}" "${USERNAME}" \
     && useradd --uid "${USER_UID}" --gid "${USER_GID}" --create-home --shell /usr/bin/zsh "${USERNAME}" \

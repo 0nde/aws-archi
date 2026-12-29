@@ -21,6 +21,8 @@ A hardened, multi-architecture development image for AWS, Terraform and CDK, pub
 
 The exact project-managed pins live in `.devcontainer/Dockerfile` and the lock files under `tooling/`. Release archives are checked against reviewed SHA-256 values where available, Python packages require hashes, and AWS CDK is installed from an npm lockfile. Debian packages deliberately follow the patched Trixie repositories so regular rebuilds can apply operating-system security updates.
 
+The image installs OpenSSH client from [Debian Trixie Backports](https://packages.debian.org/trixie-backports/openssh-client) for the fix in OpenSSH 10.4 and later. The smoke tests check this minimum on both architectures. Other packages follow the default Trixie repositories.
+
 ## Use the image
 
 GHCR is the canonical registry. Docker Hub is a public mirror:
