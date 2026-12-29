@@ -1,6 +1,6 @@
 {
   "name": "AWS Architecture Dev",
-  "image": "ghcr.io/0nde/aws-archi@sha256:fa15553b20ca2968b16b9ab09fd9128cd557fb7e72e6f346162a065a9ae10883",
+  "image": "ghcr.io/0nde/aws-archi@sha256:1928b08ca5a96c5bd8fffaca53ea88f66049c80d360020ff23ad5c7ad0ab3542",
   "remoteUser": "devuser",
   "init": true,
   "mounts": [
