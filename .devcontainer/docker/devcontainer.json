@@ -1,6 +1,6 @@
 {
   "name": "AWS Architecture with Docker",
-  "image": "ghcr.io/0nde/aws-archi@sha256:e9c296c54f8edd7dd8f6ef6551c378861ad2bb22241e23a0ce910bbec73a6802",
+  "image": "ghcr.io/0nde/aws-archi@sha256:6742a151a1482a149d03f7b30040236d0ad14dbdaee45573cb7f6ff969a74e17",
   "remoteUser": "devuser",
   "init": true,
   "features": {
