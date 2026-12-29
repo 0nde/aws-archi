@@ -6,6 +6,8 @@ Terraform and TFLint are compiled from the exact release commits recorded in `.d
 
 Terragrunt and terraform-docs are also compiled from the exact commits recorded in `.devcontainer/Dockerfile`. Their source is available from `https://github.com/gruntwork-io/terragrunt` and `https://github.com/terraform-docs/terraform-docs`; dependency license reports are generated during the image build for every locally compiled Go tool.
 
+The additional Git build uses [Git 2.50.2 source](https://www.kernel.org/pub/software/scm/git/git-2.50.2.tar.xz) and the private SQLite library uses [SQLite 3.55.0 source](https://sqlite.org/2026/sqlite-src-3550000.zip). The exact archive hashes and build instructions are in `scripts/build-git.sh` and `scripts/build-sqlite.sh` at the attested revision.
+
 Sources for Debian packages are available from the Debian source archives for the exact binary versions recorded in the image SBOM. Source for Python and npm packages remains available from their distributions and the upstream URLs recorded in their installed package metadata.
 
 For assistance obtaining the exact corresponding source for an image digest, open a GitHub issue and include the digest. Source will be provided without charge. This offer remains valid while the corresponding image is distributed and for at least three years after its last distribution.

@@ -96,7 +96,25 @@ RUN --mount=type=cache,id=terragrunt-go-mod,target=/go/pkg/mod,sharing=locked \
       '$1 == "mod" && $2 == "github.com/gruntwork-io/terragrunt" && ($3 == want || $3 == want "+dirty") { found=1 } END { exit !found }' \
     && go-licenses report . > /terragrunt-go-licenses.csv
 
-FROM python:3.14-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
+FROM python:3.14-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS python-base
+
+FROM python-base AS native-builder
+WORKDIR /tmp
+# hadolint ignore=DL3008
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    sed -i 's|^URIs: http://deb.debian.org/|URIs: https://deb.debian.org/|' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl gettext libcurl4-gnutls-dev libexpat1-dev \
+        libpcre2-dev libssl-dev openssl tcl unzip xz-utils zlib1g-dev
+
+FROM native-builder AS git-builder
+RUN --mount=type=bind,source=scripts/build-git.sh,target=/tmp/build-git.sh bash /tmp/build-git.sh
+
+FROM native-builder AS sqlite-builder
+RUN --mount=type=bind,source=scripts/build-sqlite.sh,target=/tmp/build-sqlite.sh bash /tmp/build-sqlite.sh
+
+FROM python-base
 
 ARG TARGETARCH
 ARG USERNAME=devuser
@@ -115,7 +133,7 @@ ARG ZSH_SYNTAX_HIGHLIGHTING_COMMIT=018091c7374aaa1ff5dd352e9c180fbe3dcdab28
 
 ARG DEBIAN_FRONTEND=noninteractive
 
-ENV PATH="/home/${USERNAME}/.local/bin:${PATH}" \
+ENV PATH="/home/${USERNAME}/.local/bin:/opt/git/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
@@ -139,6 +157,10 @@ COPY --from=terraform-builder /terraform-go-licenses.csv /usr/share/licenses/aws
 COPY --from=tflint-builder /tflint-go-licenses.csv /usr/share/licenses/aws-archi/go-dependencies/
 COPY --from=terraform-docs-builder /terraform-docs-go-licenses.csv /usr/share/licenses/aws-archi/go-dependencies/
 COPY --from=terragrunt-builder /terragrunt-go-licenses.csv /usr/share/licenses/aws-archi/go-dependencies/
+COPY --from=git-builder /opt/git/ /opt/git/
+COPY --from=sqlite-builder /opt/sqlite/ /opt/sqlite/
+COPY --chmod=0755 scripts/python-sqlite.sh /usr/local/bin/python-sqlite
+COPY tooling/python/aws_archi_xml.py /usr/local/lib/python3.14/site-packages/
 
 # Debian package versions intentionally follow the patched Trixie repositories;
 # pinning exact revisions here would prevent the weekly security rebuild from updating them.

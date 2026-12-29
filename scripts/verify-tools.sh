@@ -125,7 +125,10 @@ assert cfnlint.__package__ == "cfnlint"
 assert pylint.__package__ == "pylint"
 PY
 node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
-git -C "$temporary" init --quiet
+test_dir="$(dirname "$0")"
+bash "$test_dir/verify-git.sh"
+python "$test_dir/verify-sqlite.py"
+python -I "$test_dir/verify-xml.py"
 zsh -ic 'test -n "$ZSH_VERSION" && test -d "$ZSH" && (( $+functions[_zsh_autosuggest_start] && $+functions[_zsh_highlight] ))'
 test -d /home/devuser/.oh-my-zsh/custom/plugins/zsh-autosuggestions
 test -d /home/devuser/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting
