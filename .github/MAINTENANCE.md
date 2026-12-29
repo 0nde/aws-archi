@@ -40,6 +40,14 @@ The updater must change only values it can validate together. New pin formats re
 
 The Go builder currently follows Go 1.27 with a minimum of 1.27.4 for Terragrunt 1.2.4. This compiler is used only in build stages; the runtime remains Python 3.14 and Node.js 24 on Debian Trixie. When an upstream tool raises its minimum Go version, review its `go.mod`, then update the Dockerfile builder reference, its minimum-version check and `DOCKER_PINS` in `scripts/update-pins.py` together. Keep `GOTOOLCHAIN=local` so builds cannot silently download an unreviewed compiler.
 
+## Bundled dependencies
+
+The npm CLI ships its own copies of tar, glob, minimatch and postcss-selector-parser. The CDK lock does not control these files. Regenerate the separate lock with `npm install --prefix tooling/npm-patches --package-lock-only --ignore-scripts` after updating its manifest. The image takes only the four named packages from this build mount. It keeps newer bundled copies, rejects incompatible upgrades and checks all installed dependency ranges with `npm ls`. Remove each override when the pinned npm release contains a sufficient version. Check both the npm audit output and the image reports during review.
+
+The current npm installation uses Node streams for archives. [tar 8](https://github.com/isaacs/node-tar/releases/tag/v8.0.0) changes that interface. Wait for compatible consumers before crossing major versions. The current curl backport also drops protocols and authentication features including SMB and NTLM. Verify protocol parity before switching the base image to that package.
+
+For Terragrunt, verify that the fetched release tag resolves to the pinned commit. Go derives the main module version from that tag and may append `+dirty` because the build updates dependencies. Keep this marker and the original scan output. For Python, check the installed files as well as pip's vendored SBOM. The setuptools entry in pip 26.3.1 describes its bundled pkg_resources subset.
+
 ## Reviewing an automated update
 
 Before merging:

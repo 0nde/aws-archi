@@ -83,14 +83,17 @@ RUN --mount=type=cache,id=terragrunt-go-mod,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=terragrunt-go-build,target=/root/.cache/go-build,sharing=locked \
     git init . \
     && git remote add origin https://github.com/gruntwork-io/terragrunt.git \
-    && git fetch --depth 1 origin "${TERRAGRUNT_COMMIT}" \
-    && git checkout --detach FETCH_HEAD \
+    && git fetch --depth 1 origin "refs/tags/v${TERRAGRUNT_VERSION}:refs/tags/v${TERRAGRUNT_VERSION}" \
+    && test "$(git rev-parse "refs/tags/v${TERRAGRUNT_VERSION}^{commit}")" = "${TERRAGRUNT_COMMIT}" \
+    && git checkout --detach "${TERRAGRUNT_COMMIT}" \
     && go get "github.com/go-jose/go-jose/v4@v${GO_JOSE_VERSION}" \
       "golang.org/x/net@v${GO_NET_VERSION}" github.com/klauspost/compress@v1.21.0 \
     && go mod verify \
     && CGO_ENABLED=0 go build -mod=readonly -trimpath \
       -ldflags="-s -w -X github.com/gruntwork-io/terragrunt/internal/version.Version=v${TERRAGRUNT_VERSION}" \
       -o /terragrunt . \
+    && go version -m /terragrunt | awk -v want="v${TERRAGRUNT_VERSION}" \
+      '$1 == "mod" && $2 == "github.com/gruntwork-io/terragrunt" && ($3 == want || $3 == want "+dirty") { found=1 } END { exit !found }' \
     && go-licenses report . > /terragrunt-go-licenses.csv
 
 FROM python:3.14-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
@@ -179,11 +182,15 @@ COPY tooling/node/package.json tooling/node/package-lock.json /opt/aws-cdk/
 
 RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     --mount=type=cache,target=/root/.npm,sharing=locked \
+    --mount=type=bind,source=tooling/npm-patches,target=/tmp/npm-patches,rw \
     python -m pip install --require-hashes -r /tmp/requirements-tools.txt \
     && npm install --global --ignore-scripts "npm@${NPM_VERSION}" \
+    && npm ci --prefix /tmp/npm-patches --ignore-scripts --no-audit --no-fund \
+    && node /tmp/npm-patches/apply.cjs \
+    && npm ls --prefix /usr/local/lib/node_modules/npm --all --omit=dev >/dev/null \
     && npm ci --prefix /opt/aws-cdk --omit=dev --ignore-scripts \
     && ln -s /opt/aws-cdk/node_modules/.bin/cdk /usr/local/bin/cdk \
-    && rm -rf /tmp/*
+    && rm /tmp/requirements-tools.txt
 
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md SOURCE_OFFER.md /usr/share/licenses/aws-archi/
 COPY third_party_licenses/ /usr/share/licenses/aws-archi/third_party/

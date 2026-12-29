@@ -12,7 +12,9 @@ updates:
           - "github/codeql-action*"
 
   - package-ecosystem: npm
-    directory: /tooling/node
+    directories:
+      - /tooling/node
+      - /tooling/npm-patches
     schedule:
       interval: weekly
     labels:
