@@ -42,6 +42,8 @@ The Go builder currently follows Go 1.27 with a minimum of 1.27.4 for Terragrunt
 
 ## Bundled dependencies
 
+Review the manually pinned archives in `scripts/build-git.sh` and `scripts/build-sqlite.sh` during each security refresh. Verify the SHA-256 against kernel.org's signed checksum list and the SHA3-256 against sqlite.org's canonical source download. Update the matching smoke tests, README and source offer together. Retire the separate builds when Trixie supplies compatible fixes. Check both the distribution packages and the private copies, which package-based scans can miss.
+
 The npm CLI ships its own copies of tar, glob, minimatch and postcss-selector-parser. The CDK lock does not control these files. Regenerate the separate lock with `npm install --prefix tooling/npm-patches --package-lock-only --ignore-scripts` after updating its manifest. The image takes only the four named packages from this build mount. It keeps newer bundled copies, rejects incompatible upgrades and checks all installed dependency ranges with `npm ls`. Remove each override when the pinned npm release contains a sufficient version. Check both the npm audit output and the image reports during review.
 
 The current npm installation uses Node streams for archives. [tar 8](https://github.com/isaacs/node-tar/releases/tag/v8.0.0) changes that interface. Wait for compatible consumers before crossing major versions. The current curl backport also drops protocols and authentication features including SMB and NTLM. Verify protocol parity before switching the base image to that package.

@@ -19,7 +19,7 @@ A hardened, multi-architecture development image for AWS, Terraform and CDK, pub
 - AWS CLI and AWS CDK
 - cfn-lint, GitHub CLI, ShellCheck, Node.js and Zsh
 
-The exact project-managed pins live in `.devcontainer/Dockerfile` and the lock files under `tooling/`. Release archives are checked against reviewed SHA-256 values where available, Python packages require hashes, and AWS CDK is installed from an npm lockfile. Debian packages deliberately follow the patched Trixie repositories so regular rebuilds can apply operating-system security updates.
+Project-managed pins live in `.devcontainer/Dockerfile`, the native build scripts and the lock files under `tooling/`. Release archives are checked against reviewed hashes where available, Python packages require hashes, and AWS CDK is installed from an npm lockfile. Debian packages deliberately follow the patched Trixie repositories so regular rebuilds can apply operating-system security updates.
 
 The image installs OpenSSH client from [Debian Trixie Backports](https://packages.debian.org/trixie-backports/openssh-client). The smoke tests require OpenSSH 10.6 or newer on both architectures. Other packages follow the default Trixie repositories.
 
@@ -43,9 +43,20 @@ Build and verify on the host's native architecture:
 ```bash
 docker buildx build --load -f .devcontainer/Dockerfile -t aws-archi:test .
 docker run --rm -v "$PWD/scripts:/tests:ro" aws-archi:test bash /tests/verify-tools.sh
+bash tests/test_npm_offline.sh aws-archi:test
 ```
 
 The CI builds and tests both supported architectures on native runners. A local cross-architecture build may use emulation and is therefore slower.
+
+## Working with external inputs
+
+The default `git` is [Git 2.50.2](https://raw.githubusercontent.com/git/git/v2.50.2/Documentation/RelNotes/2.50.2.adoc) in `/opt/git/bin`. Use `command -v git` to check your shell. Configure editors to use that binary. Absolute calls to `/usr/bin/git` still use Debian's version for compatibility and may lack the same fixes.
+
+- Use `python-sqlite script.py` for SQLite 3.55.0 in the active Python environment. The library search path applies to that process and its children. Ordinary `python` keeps Debian SQLite. Treat external databases and SQL as untrusted even with this version, especially FTS5 indexes.
+- In the image's Python, use `from aws_archi_xml import read_xml` and pass a blocking binary stream to `read_xml` to get an ElementTree element. To validate a file, run `python -I -m aws_archi_xml < input.xml`. This reader refuses DTDs and inputs above 4 MiB. Other Expat clients, including AWS CLI, retain their own XML handling.
+- From this checkout on the Docker host, run `bash scripts/npm-offline.sh ghcr.io/0nde/aws-archi:latest ./package.tgz` with a trusted, already downloaded image. The disposable container checks a self-contained package up to 32 MiB with scripts and networking disabled, no host mounts, 512 MiB of memory, 128 MiB of scratch space and a 45-second timeout. A pass establishes offline installability only. Ordinary npm commands still use the bundled archive reader. Keep unfamiliar packages away from AWS credentials and Docker access.
+
+The distribution packages remain visible to vulnerability scanners. These controls do not suppress findings or change the scan threshold.
 
 ## Verify a release
 

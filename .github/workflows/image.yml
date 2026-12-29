@@ -79,7 +79,9 @@ jobs:
           build-args: |
             RUNTIME_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify tools and runtime defaults
-        run: docker run --rm -v "$PWD/scripts:/tests:ro" aws-archi:test bash /tests/verify-tools.sh
+        run: |
+          docker run --rm -v "$PWD/scripts:/tests:ro" aws-archi:test bash /tests/verify-tools.sh
+          bash tests/test_npm_offline.sh aws-archi:test
       - name: Report vulnerabilities and enforce the security gate
         uses: ./.github/actions/image-security
         with:
@@ -194,6 +196,7 @@ jobs:
           docker run --rm --platform "$PLATFORM" \
             -v "$PWD/scripts:/tests:ro" \
             "$ref" bash /tests/verify-tools.sh
+          bash tests/test_npm_offline.sh "$ref"
       - name: Report staged image vulnerabilities and enforce the security gate
         uses: ./.github/actions/image-security
         with:
