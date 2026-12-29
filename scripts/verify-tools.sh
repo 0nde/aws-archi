@@ -29,6 +29,9 @@ python --version
 python -m pip --version
 python -m pylint --version
 cfn-lint --version
+ssh -V
+# CVE-2026-60002 affects the client before OpenSSH 10.4.
+dpkg --compare-versions "$(dpkg-query -W -f='${Version}' openssh-client)" ge '1:10.4'
 
 # Regression checks for CVE-2026-42504 and CVE-2026-48702. Go binaries retain
 # their toolchain and module build information even when stripped.
@@ -96,14 +99,16 @@ EOF
 shellcheck "$temporary/check.sh"
 
 python - <<'PY'
+import sys
 import cfnlint
 import pylint
 
+assert sys.version_info[:2] == (3, 14)
 assert cfnlint.__package__ == "cfnlint"
 assert pylint.__package__ == "pylint"
 PY
-node -e 'if (process.versions.node.split(".")[0] < 20) process.exit(1)'
+node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
 git -C "$temporary" init --quiet
-zsh -ic 'test -n "$ZSH_VERSION" && test -d "$ZSH"'
+zsh -ic 'test -n "$ZSH_VERSION" && test -d "$ZSH" && (( $+functions[_zsh_autosuggest_start] && $+functions[_zsh_highlight] ))'
 test -d /home/devuser/.oh-my-zsh/custom/plugins/zsh-autosuggestions
 test -d /home/devuser/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting

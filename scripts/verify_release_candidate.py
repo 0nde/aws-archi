@@ -155,6 +155,15 @@ def validate_image_metadata(image: Any, commit: str, version: str) -> None:
         labels.get("org.opencontainers.image.source") == EXPECTED_SOURCE,
         "Image source label is invalid",
     )
+    require(
+        labels.get("org.opencontainers.image.licenses") == "Apache-2.0",
+        "Image license label is invalid",
+    )
+
+
+def nonempty_string(value: Any) -> bool:
+    """Reject blank strings and non-string JSON values in attestation fields."""
+    return isinstance(value, str) and bool(value.strip())
 
 
 def validate_attestations(sbom: Any, provenance: Any) -> None:
@@ -162,9 +171,11 @@ def validate_attestations(sbom: Any, provenance: Any) -> None:
     spdx = sbom.get("SPDX") if isinstance(sbom, dict) else None
     require(
         isinstance(spdx, dict)
-        and bool(spdx.get("spdxVersion"))
+        and nonempty_string(spdx.get("spdxVersion"))
         and isinstance(spdx.get("packages"), list)
-        and bool(spdx["packages"]),
+        and bool(spdx["packages"])
+        and all(isinstance(package, dict) and nonempty_string(package.get("name"))
+                for package in spdx["packages"]),
         "Platform SBOM is missing or empty",
     )
 
@@ -174,9 +185,9 @@ def validate_attestations(sbom: Any, provenance: Any) -> None:
     builder = run_details.get("builder") if isinstance(run_details, dict) else None
     require(
         isinstance(build_definition, dict)
-        and bool(build_definition.get("buildType"))
+        and nonempty_string(build_definition.get("buildType"))
         and isinstance(builder, dict)
-        and bool(builder.get("id")),
+        and nonempty_string(builder.get("id")),
         "Platform SLSA provenance is missing",
     )
 
@@ -199,9 +210,14 @@ def verify_registry(
     reference = f"{repository}@{digest}"
     validate_manifest(inspect(reference, "{{json .Manifest}}"), digest)
 
-    for platform in ("linux/amd64", "linux/arm64"):
+    for operating_system, architecture in EXPECTED_PLATFORMS:
+        platform = f"{operating_system}/{architecture}"
         image = inspect(reference, f'{{{{json (index .Image "{platform}")}}}}')
         validate_image_metadata(image, commit, version)
+        require(
+            image.get("os") == operating_system and image.get("architecture") == architecture,
+            f"Image configuration does not match index platform {platform}",
+        )
         sbom = inspect(reference, f'{{{{json (index .SBOM "{platform}")}}}}')
         provenance = inspect(reference, f'{{{{json (index .Provenance "{platform}")}}}}')
         validate_attestations(sbom, provenance)
@@ -235,6 +251,10 @@ def verify_signed_release_tag(version: str, repository: str) -> tuple[str, str]:
     )
     tag_object = run_json(["gh", "api", f"repos/{repository}/git/tags/{tag_sha}"])
     commit = resolve_tag_metadata(ref, tag_object, tag)
+    require(
+        ref.get("ref") == f"refs/tags/{tag}" and tag_object.get("sha") == tag_sha,
+        "Annotated tag does not match the requested Git reference",
+    )
 
     run(["git", "merge-base", "--is-ancestor", commit, "origin/main"])
     return tag, commit

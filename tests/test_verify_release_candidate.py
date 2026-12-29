@@ -12,6 +12,7 @@ from scripts.verify_release_candidate import (
     validate_image_metadata,
     validate_manifest,
     validate_version,
+    verify_registry,
     verify_signed_release_tag,
 )
 
@@ -22,8 +23,9 @@ DIGEST = "sha256:" + "b" * 64
 
 class ReleaseCandidateValidationTests(unittest.TestCase):
     def test_verifies_the_signed_tag_on_main(self):
-        ref = {"object": {"type": "tag", "sha": "c" * 40}}
+        ref = {"ref": "refs/tags/v1.2.3", "object": {"type": "tag", "sha": "c" * 40}}
         tag = {
+            "sha": "c" * 40,
             "tag": "v1.2.3",
             "verification": {"verified": True},
             "object": {"type": "commit", "sha": COMMIT},
@@ -34,6 +36,19 @@ class ReleaseCandidateValidationTests(unittest.TestCase):
         ):
             self.assertEqual(verify_signed_release_tag("1.2.3", "owner/repo"), ("v1.2.3", COMMIT))
             run.assert_called_once_with(["git", "merge-base", "--is-ancestor", COMMIT, "origin/main"])
+
+        for bad_ref, bad_tag in (
+            (dict(ref, ref="refs/tags/v1.2.2"), tag),
+            (ref, dict(tag, sha="d" * 40)),
+        ):
+            with (
+                self.subTest(bad_ref=bad_ref, bad_tag=bad_tag),
+                patch("scripts.verify_release_candidate.run_json", side_effect=[bad_ref, bad_tag]),
+                patch("scripts.verify_release_candidate.run") as run,
+                self.assertRaisesRegex(VerificationError, "Git reference"),
+            ):
+                verify_signed_release_tag("1.2.3", "owner/repo")
+            run.assert_not_called()
 
     def test_source_only_binds_the_signed_tag_to_the_push(self):
         argv = ["--source-only", "--version", "1.2.3", "--repository", "owner/repo", "--expected-commit", COMMIT]
@@ -142,20 +157,50 @@ class ReleaseCandidateValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(VerificationError, "description"):
             validate_manifest(manifest)
 
-    def test_binds_image_labels_to_the_tag_commit(self):
-        image = {
+    def platform_image(self):
+        return {
+            "os": "linux",
+            "architecture": "amd64",
             "config": {
                 "Labels": {
                     "org.opencontainers.image.revision": COMMIT,
                     "org.opencontainers.image.version": "1.2.3",
                     "org.opencontainers.image.source": "https://github.com/0nde/aws-archi",
+                    "org.opencontainers.image.licenses": "Apache-2.0",
                 }
             }
         }
+
+    def test_binds_image_labels_to_the_tag_commit(self):
+        image = self.platform_image()
         validate_image_metadata(image, COMMIT, "1.2.3")
         image["config"]["Labels"]["org.opencontainers.image.revision"] = "e" * 40
         with self.assertRaisesRegex(VerificationError, "revision"):
             validate_image_metadata(image, COMMIT, "1.2.3")
+
+    def test_rejects_missing_image_license(self):
+        image = self.platform_image()
+        del image["config"]["Labels"]["org.opencontainers.image.licenses"]
+        with self.assertRaisesRegex(VerificationError, "license"):
+            validate_image_metadata(image, COMMIT, "1.2.3")
+
+    def test_rejects_platform_swapped_in_the_index(self):
+        manifest = {
+            "digest": DIGEST,
+            "annotations": {"org.opencontainers.image.description": EXPECTED_DESCRIPTION},
+            "manifests": [
+                {"platform": {"os": "linux", "architecture": arch}}
+                for arch in ("amd64", "arm64")
+            ],
+        }
+        for image in (dict(self.platform_image(), architecture="arm64"),
+                      dict(self.platform_image(), os="windows")):
+            with (
+                self.subTest(image=image),
+                patch("scripts.verify_release_candidate.inspect", side_effect=[manifest, image]),
+                self.assertRaisesRegex(VerificationError, "index platform linux/amd64"),
+            ):
+                verify_registry("repo", DIGEST, COMMIT, "1.2.3", "identity")
 
     def test_requires_non_empty_sbom_and_slsa_provenance(self):
         sbom = {"SPDX": {"spdxVersion": "SPDX-2.3", "packages": [{"name": "image"}]}}
@@ -170,6 +215,18 @@ class ReleaseCandidateValidationTests(unittest.TestCase):
             validate_attestations({"SPDX": {"packages": []}}, provenance)
         with self.assertRaisesRegex(VerificationError, "provenance"):
             validate_attestations(sbom, {"SLSA": {}})
+        for packages in ([None], [{}], [{"name": " "}], [{"name": ["image"]}]):
+            with self.subTest(packages=packages), self.assertRaisesRegex(VerificationError, "SBOM"):
+                validate_attestations({"SPDX": dict(sbom["SPDX"], packages=packages)}, provenance)
+        for invalid in ("  ", True, 123, {"id": "test"}):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(VerificationError, "SBOM"):
+                    validate_attestations({"SPDX": dict(sbom["SPDX"], spdxVersion=invalid)}, provenance)
+                slsa = provenance["SLSA"]
+                for malformed in (dict(slsa, buildDefinition={"buildType": invalid}),
+                                  dict(slsa, runDetails={"builder": {"id": invalid}})):
+                    with self.assertRaisesRegex(VerificationError, "provenance"):
+                        validate_attestations(sbom, {"SLSA": malformed})
 
 
 if __name__ == "__main__":

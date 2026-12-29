@@ -62,9 +62,21 @@ class VulnerabilitySummaryTests(unittest.TestCase):
         self.assertNotIn("INJECTED", summary)
         self.assertIn("| HIGH | 1 | 1 | 0 |", summary)
 
+    def test_summary_checks_the_scanned_platform_when_available(self):
+        image = {"os": "linux", "architecture": "arm64"}
+        report = {"Results": [], "Metadata": {"ImageConfig": image}}
+        self.assertIn("linux/arm64", summarize_report(report, "linux/arm64"))
+        with self.assertRaisesRegex(ValueError, "platform"):
+            summarize_report(report, "linux/amd64")
+        image["os"] = "windows"
+        with self.assertRaisesRegex(ValueError, "platform"):
+            summarize_report(report, "linux/arm64")
+
     def test_rejects_incorrect_report_structure(self):
         invalid_reports = [None, [], {}, {"Results": None}, {"Results": {}},
-                           {"Results": [None]}, {"Results": [[]]}]
+                           {"Results": [None]}, {"Results": [[]]},
+                           {"Results": [], "Metadata": []},
+                           {"Results": [], "Metadata": {"ImageConfig": "invalid"}}]
         invalid_reports.extend({"Results": [{"Vulnerabilities": value}]}
                                for value in (None, {}, "", [None], [[]], [{}],
                                              [{"Severity": "INVALID"}],
