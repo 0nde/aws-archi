@@ -19,6 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 
 
@@ -48,7 +49,7 @@ LICENSE_MARKERS = {
     "MPL-2.0": "Mozilla Public License",
 }
 DOCKER_PINS = (
-    ("Dockerfile frontend", "docker/dockerfile:1.24", "docker/dockerfile"),
+    ("Dockerfile frontend", "docker/dockerfile:1", "docker/dockerfile"),
     ("Node.js base image", "node:24-trixie-slim", "library/node"),
     ("Go builder image", "golang:1.27-trixie", "library/golang"),
     ("Python base image", "python:3.14-slim-trixie", "library/python"),
@@ -122,7 +123,7 @@ def license_payload(url: str, license_id: str) -> bytes:
 
 
 def replace_one(content: str, pattern: str, replacement: str, label: str) -> str:
-    updated, count = re.subn(pattern, replacement, content, count=1, flags=re.MULTILINE)
+    updated, count = re.subn(pattern, replacement, content, flags=re.MULTILINE)
     if count != 1:
         raise RuntimeError(f"Could not uniquely update {label}")
     return updated
@@ -135,10 +136,10 @@ def replace_literal_once(content: str, old: str, new: str, label: str) -> str:
 
 
 def arg(content: str, name: str) -> str:
-    match = re.search(rf"^ARG {re.escape(name)}=(.+)$", content, re.MULTILINE)
-    if not match:
-        raise RuntimeError(f"Missing Dockerfile ARG {name}")
-    return match.group(1).strip()
+    values = re.findall(rf"^ARG {re.escape(name)}=(.*)$", content, re.MULTILINE)
+    if len(values) != 1 or not values[0].strip():
+        raise RuntimeError(f"Expected one non-empty Dockerfile ARG {name}")
+    return values[0].strip()
 
 
 def set_arg(content: str, name: str, value: str) -> str:
@@ -156,19 +157,33 @@ def set_env_version(content: str, name: str, value: str) -> str:
     return replace_one(content, rf"^{re.escape(name)}=.+$", f"{name}={value}", name)
 
 
+def checked_commit(repository: str, ref: str) -> str:
+    commit = api(f"https://api.github.com/repos/{repository}/commits/{ref}")["sha"]
+    if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise RuntimeError(f"Invalid commit for {repository} at {ref}")
+    return commit
+
+
 def github_release(repository: str) -> tuple[str, str, dict[str, str]]:
     release = api(f"https://api.github.com/repos/{repository}/releases/latest")
     tag = release["tag_name"]
     if not isinstance(tag, str) or re.fullmatch(rf"v{STABLE_VERSION}", tag) is None:
         raise RuntimeError(f"Expected a stable vX.Y.Z release tag for {repository}")
-    commit = api(f"https://api.github.com/repos/{repository}/commits/{tag}")["sha"]
+    commit = checked_commit(repository, tag)
     assets = {asset["name"]: asset["browser_download_url"] for asset in release.get("assets", [])}
     return tag, commit, assets
 
 
 def github_head(repository: str) -> str:
     repo = api(f"https://api.github.com/repos/{repository}")
-    return api(f"https://api.github.com/repos/{repository}/commits/{repo['default_branch']}")["sha"]
+    return checked_commit(repository, urllib.parse.quote(repo["default_branch"], safe=""))
+
+
+def latest_go_version(module: str) -> str:
+    version = api(f"https://proxy.golang.org/{module}/@latest")["Version"]
+    if not isinstance(version, str) or not re.fullmatch(rf"v{STABLE_VERSION}", version):
+        raise RuntimeError(f"Expected a stable Go module version for {module}")
+    return version
 
 
 def docker_hub_digest(repository: str, tag: str) -> str:
@@ -181,11 +196,11 @@ def docker_hub_digest(repository: str, tag: str) -> str:
         manifest_url,
         headers={
             "Accept": DOCKER_MANIFEST_ACCEPT,
-            "Authorization": f"Bearer {token}",
             "User-Agent": USER_AGENT,
         },
         method="HEAD",
     )
+    manifest_request.add_unredirected_header("Authorization", f"Bearer {token}")
     with urlopen_with_retry(manifest_request) as response:
         digest = response.headers.get("Docker-Content-Digest", "").lower()
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
@@ -233,7 +248,7 @@ def latest_aws_cli_tag() -> str:
         versions.extend(
             item["name"]
             for item in tags
-            if re.fullmatch(r"2\.\d+(?:\.\d+)+", item["name"])
+            if item["name"].startswith("2.") and re.fullmatch(STABLE_VERSION, item["name"])
         )
         if len(tags) < 100:
             break
@@ -280,13 +295,13 @@ def write_license_dir(
         (destination / name).write_bytes(data)
 
 
-def atomic_write_text(path: Path, content: str) -> None:
-    """Replace a text file without exposing a partially written file."""
+def atomic_write(path: Path, content: bytes) -> None:
+    """Replace a file without exposing a partially written file."""
 
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temporary = Path(temporary_name)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+        with os.fdopen(descriptor, "wb") as stream:
             stream.write(content)
         os.chmod(temporary, path.stat().st_mode)
         os.replace(temporary, path)
@@ -297,39 +312,32 @@ def atomic_write_text(path: Path, content: str) -> None:
 def commit_updates(files: dict[Path, str], staged_licenses: Path) -> None:
     """Apply staged changes with rollback if a local filesystem operation fails."""
 
-    originals = {path: path.read_bytes() for path in files}
     backup = LICENSES.with_name(f".{LICENSES.name}.backup-{os.getpid()}")
-    moved_licenses = False
-    try:
+    if backup.exists():
+        raise FileExistsError(f"Existing license backup requires review: {backup}")
+    # Each successful step registers its own undo. Even if restoring a file
+    # fails, ExitStack still attempts every remaining rollback operation.
+    with ExitStack() as rollback:
         for path, content in files.items():
-            atomic_write_text(path, content)
-        if backup.exists():
-            shutil.rmtree(backup)
+            original = path.read_bytes()
+            atomic_write(path, content.encode("utf-8"))
+            rollback.callback(atomic_write, path, original)
         os.replace(LICENSES, backup)
-        moved_licenses = True
+        rollback.callback(os.replace, backup, LICENSES)
         os.replace(staged_licenses, LICENSES)
-    except Exception:
-        for path, content in originals.items():
-            descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.rollback.", dir=path.parent)
-            temporary = Path(temporary_name)
-            try:
-                with os.fdopen(descriptor, "wb") as stream:
-                    stream.write(content)
-                os.chmod(temporary, path.stat().st_mode)
-                os.replace(temporary, path)
-            finally:
-                temporary.unlink(missing_ok=True)
-        if moved_licenses:
-            if LICENSES.exists():
-                shutil.rmtree(LICENSES)
-            os.replace(backup, LICENSES)
-        raise
-    finally:
-        if backup.exists():
-            shutil.rmtree(backup)
+        rollback.pop_all()
+    # Never discard the only copy of the old licenses if restoration failed.
+    shutil.rmtree(backup)
 
 
 def update() -> list[str]:
+    with tempfile.TemporaryDirectory(prefix=".update-pins-", dir=ROOT) as staging:
+        staged_licenses = Path(staging) / "third_party_licenses"
+        shutil.copytree(LICENSES, staged_licenses)
+        return prepare_updates(staged_licenses)
+
+
+def prepare_updates(staged_licenses: Path) -> list[str]:
     original_dockerfile = DOCKERFILE.read_text(encoding="utf-8")
     original_notices = NOTICES.read_text(encoding="utf-8")
     original_tool_versions = TOOL_VERSIONS.read_text(encoding="utf-8")
@@ -337,11 +345,6 @@ def update() -> list[str]:
     notices = original_notices
     tool_versions = original_tool_versions
     changes: list[str] = []
-
-    staging_workspace = tempfile.TemporaryDirectory(prefix=".update-pins-", dir=ROOT)
-    staging = Path(staging_workspace.name)
-    staged_licenses = staging / "third_party_licenses"
-    shutil.copytree(LICENSES, staged_licenses)
 
     for label, reference, repository in DOCKER_PINS:
         dockerfile, change = update_docker_pin(dockerfile, label, reference, repository)
@@ -360,7 +363,7 @@ def update() -> list[str]:
             terraform_version,
             {
                 "LICENSE": license_payload(
-                    f"https://raw.githubusercontent.com/hashicorp/terraform/v{terraform_version}/LICENSE",
+                    f"https://raw.githubusercontent.com/hashicorp/terraform/{terraform_commit}/LICENSE",
                     "BUSL-1.1",
                 )
             },
@@ -385,7 +388,7 @@ def update() -> list[str]:
             tflint_version,
             {
                 "LICENSE": license_payload(
-                    f"https://raw.githubusercontent.com/terraform-linters/tflint/{tflint_tag}/LICENSE",
+                    f"https://raw.githubusercontent.com/terraform-linters/tflint/{tflint_commit}/LICENSE",
                     "MPL-2.0",
                 ),
                 # TFLint embeds Terraform code under `terraform/`, which carries
@@ -393,7 +396,7 @@ def update() -> list[str]:
                 # copied Terraform sources. Reproduce the BUSL file itself, not
                 # the neighbouring `terraform/LICENSE`.
                 "LICENSE-BUSL": license_payload(
-                    f"https://raw.githubusercontent.com/terraform-linters/tflint/{tflint_tag}/terraform/LICENSE-BUSL",
+                    f"https://raw.githubusercontent.com/terraform-linters/tflint/{tflint_commit}/terraform/LICENSE-BUSL",
                     "BUSL-1.1",
                 ),
             },
@@ -406,7 +409,7 @@ def update() -> list[str]:
         )
         changes.append(f"TFLint {old} -> {tflint_version}")
 
-    gh_tag, _, gh_assets = github_release("cli/cli")
+    gh_tag, gh_commit, gh_assets = github_release("cli/cli")
     gh_version = gh_tag.removeprefix("v")
     if arg(dockerfile, "GH_VERSION") != gh_version:
         old = arg(dockerfile, "GH_VERSION")
@@ -424,7 +427,7 @@ def update() -> list[str]:
             gh_version,
             {
                 "LICENSE": license_payload(
-                    f"https://raw.githubusercontent.com/cli/cli/{gh_tag}/LICENSE", "MIT"
+                    f"https://raw.githubusercontent.com/cli/cli/{gh_commit}/LICENSE", "MIT"
                 )
             },
         )
@@ -448,7 +451,7 @@ def update() -> list[str]:
             terragrunt_version,
             {
                 "LICENSE.txt": license_payload(
-                    f"https://raw.githubusercontent.com/gruntwork-io/terragrunt/{terragrunt_tag}/LICENSE.txt",
+                    f"https://raw.githubusercontent.com/gruntwork-io/terragrunt/{terragrunt_commit}/LICENSE.txt",
                     "MIT",
                 )
             },
@@ -472,7 +475,7 @@ def update() -> list[str]:
             new_short,
             {
                 "LICENSE": license_payload(
-                    f"https://raw.githubusercontent.com/terraform-docs/terraform-docs/{docs_tag}/LICENSE",
+                    f"https://raw.githubusercontent.com/terraform-docs/terraform-docs/{docs_commit}/LICENSE",
                     "MIT",
                 )
             },
@@ -521,6 +524,8 @@ def update() -> list[str]:
         changes.append(f"AWS CLI {old} -> {aws_version}")
 
     npm_version = api("https://registry.npmjs.org/npm/latest")["version"]
+    if not isinstance(npm_version, str) or not re.fullmatch(STABLE_VERSION, npm_version):
+        raise RuntimeError("Expected a stable npm version")
     if arg(dockerfile, "NPM_VERSION") != npm_version:
         old = arg(dockerfile, "NPM_VERSION")
         dockerfile = set_arg(dockerfile, "NPM_VERSION", npm_version)
@@ -533,12 +538,16 @@ def update() -> list[str]:
         dockerfile = set_arg(dockerfile, "GO_LICENSES_VERSION", go_licenses_version)
         changes.append(f"go-licenses {old} -> {go_licenses_version}")
 
-    rekor_latest = api("https://proxy.golang.org/github.com/sigstore/rekor/@latest")["Version"]
-    rekor_version = rekor_latest.removeprefix("v")
-    if arg(dockerfile, "TFLINT_REKOR_VERSION") != rekor_version:
-        old = arg(dockerfile, "TFLINT_REKOR_VERSION")
-        dockerfile = set_arg(dockerfile, "TFLINT_REKOR_VERSION", rekor_version)
-        changes.append(f"TFLint Rekor {old} -> {rekor_version}")
+    for label, module, name in (
+        ("TFLint Rekor", "github.com/sigstore/rekor", "TFLINT_REKOR_VERSION"),
+        ("go-jose", "github.com/go-jose/go-jose/v4", "GO_JOSE_VERSION"),
+        ("golang.org/x/net", "golang.org/x/net", "GO_NET_VERSION"),
+    ):
+        latest = latest_go_version(module).removeprefix("v")
+        old = arg(dockerfile, name)
+        if old != latest:
+            dockerfile = set_arg(dockerfile, name, latest)
+            changes.append(f"{label} {old} -> {latest}")
 
     cosign_tag, _, _ = github_release("sigstore/cosign")
     cosign_version = cosign_tag.removeprefix("v")
@@ -549,14 +558,15 @@ def update() -> list[str]:
         )
         changes.append(f"Cosign {current_cosign} -> {cosign_version}")
 
-    for module, pattern in (("golang.org/x/crypto", r"go get golang.org/x/crypto@v[^ ]+"), ("golang.org/x/net", r"golang.org/x/net@v[^ ]+")):
-        latest = api(f"https://proxy.golang.org/{module}/@latest")["Version"]
-        current_match = re.search(pattern, dockerfile)
-        if not current_match:
-            raise RuntimeError(f"Missing forced Go dependency {module}")
-        current = current_match.group(0).split("@", 1)[1]
+    for module in ("golang.org/x/crypto", "github.com/klauspost/compress", "google.golang.org/grpc"):
+        pattern = rf"(?<!\S){re.escape(module)}@(v{STABLE_VERSION})(?=\s|$)"
+        matches = re.findall(pattern, dockerfile)
+        if len(matches) != 1:
+            raise RuntimeError(f"Expected one forced Go dependency {module}")
+        current = matches[0]
+        latest = latest_go_version(module)
         if current != latest:
-            dockerfile = replace_one(dockerfile, pattern, current_match.group(0).replace(f"@{current}", f"@{latest}"), module)
+            dockerfile = replace_one(dockerfile, pattern, f"{module}@{latest}", module)
             changes.append(f"{module} {current} -> {latest}")
 
     for repository, name in (
@@ -579,7 +589,6 @@ def update() -> list[str]:
         files[TOOL_VERSIONS] = tool_versions
     if files:
         commit_updates(files, staged_licenses)
-    staging_workspace.cleanup()
     return changes
 
 

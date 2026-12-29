@@ -163,10 +163,14 @@ class UpdatePinsTests(unittest.TestCase):
             return {"version": cls.dockerfile_arg("NPM_VERSION")}
         if url == "https://proxy.golang.org/github.com/sigstore/rekor/@latest":
             return {"Version": f"v{cls.dockerfile_arg('TFLINT_REKOR_VERSION')}"}
-        if "golang.org%2Fx%2Fcrypto" in url or "golang.org/x/crypto" in url:
-            return {"Version": UPDATE_PINS.re.search(r"go get golang.org/x/crypto@(v[^ ]+)", dockerfile).group(1)}
-        if "golang.org%2Fx%2Fnet" in url or "golang.org/x/net" in url:
-            return {"Version": UPDATE_PINS.re.search(r"golang.org/x/net@(v[^ ]+)", dockerfile).group(1)}
+        if url == "https://proxy.golang.org/github.com/go-jose/go-jose/v4/@latest":
+            return {"Version": f"v{cls.dockerfile_arg('GO_JOSE_VERSION')}"}
+        if url == "https://proxy.golang.org/golang.org/x/net/@latest":
+            return {"Version": f"v{cls.dockerfile_arg('GO_NET_VERSION')}"}
+        for module in ("golang.org/x/crypto", "github.com/klauspost/compress", "google.golang.org/grpc"):
+            if url == f"https://proxy.golang.org/{module}/@latest":
+                version = dockerfile.split(f"{module}@", 1)[1].split()[0]
+                return {"Version": version}
         raise AssertionError(f"Unexpected API URL: {url}")
 
     @classmethod
@@ -207,6 +211,24 @@ class UpdatePinsTests(unittest.TestCase):
             ):
                 UPDATE_PINS.github_release("sigstore/cosign")
             api.assert_called_once_with("https://api.github.com/repos/sigstore/cosign/releases/latest")
+
+    def test_upstream_values_must_be_full_commits_and_stable_versions(self):
+        for value in (None, "abcdef0", "a" * 40 + "\n", "v4.1.0-rc.1", "v4.1.0\nextra"):
+            with (
+                self.subTest(value=value),
+                mock.patch.object(UPDATE_PINS, "api", return_value={"sha": value, "Version": value}),
+            ):
+                with self.assertRaises(RuntimeError):
+                    UPDATE_PINS.checked_commit("example/tool", "main")
+                with self.assertRaises(RuntimeError):
+                    UPDATE_PINS.latest_go_version("example.com/module")
+
+    def test_rejects_duplicate_dockerfile_arguments(self):
+        content = "ARG VERSION=1\nARG VERSION=2\n"
+        with self.assertRaises(RuntimeError):
+            UPDATE_PINS.arg(content, "VERSION")
+        with self.assertRaises(RuntimeError):
+            UPDATE_PINS.set_arg(content, "VERSION", "3")
 
     def test_read_cosign_version_rejects_shell_syntax_without_updating(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -285,12 +307,17 @@ class UpdatePinsTests(unittest.TestCase):
         self.assertEqual("HEAD", request.get_method())
         self.assertEqual("Bearer registry-token", request.get_header("Authorization"))
         self.assertIn("application/vnd.oci.image.index.v1+json", request.get_header("Accept"))
+        redirected = urllib.request.HTTPRedirectHandler().redirect_request(
+            request, None, 302, "Found", {}, "https://example.test/"
+        )
+        self.assertIsNone(redirected.get_header("Authorization"))
 
     def test_latest_aws_cli_tag_checks_every_page(self):
         first_page = [{"name": f"2.1.{index}"} for index in range(100)]
         second_page = [
             {"name": "2.999.0"},
             {"name": "2.1000.0dev0"},
+            {"name": "2.1000.0.1"},
             {"name": "1.40.0"},
         ]
 
@@ -468,6 +495,14 @@ class UpdatePinsTests(unittest.TestCase):
         def api(url: str):
             if url == "https://proxy.golang.org/github.com/sigstore/rekor/@latest":
                 return {"Version": "v1.5.99"}
+            if url == "https://proxy.golang.org/github.com/go-jose/go-jose/v4/@latest":
+                return {"Version": "v4.99.99"}
+            if url == "https://proxy.golang.org/google.golang.org/grpc/@latest":
+                return {"Version": "v1.999.99"}
+            if url == "https://proxy.golang.org/golang.org/x/net/@latest":
+                return {"Version": "v0.999.99"}
+            if url == "https://proxy.golang.org/github.com/klauspost/compress/@latest":
+                return {"Version": "v1.999.98"}
             return self.current_api(url)
 
         upstream = FakeUpstream()
@@ -495,6 +530,10 @@ class UpdatePinsTests(unittest.TestCase):
         self.assertIn("ARG TFLINT_VERSION=99.88.77", updated)
         self.assertIn(f"ARG TFLINT_COMMIT={'e' * 40}", updated)
         self.assertIn("ARG TFLINT_REKOR_VERSION=1.5.99", updated)
+        self.assertIn("ARG GO_JOSE_VERSION=4.99.99", updated)
+        self.assertIn("google.golang.org/grpc@v1.999.99", updated)
+        self.assertIn("ARG GO_NET_VERSION=0.999.99", updated)
+        self.assertIn("github.com/klauspost/compress@v1.999.98", updated)
         self.assertIn("tflint-99.88.77/", notices.read_text(encoding="utf-8"))
         self.assertTrue((licenses / "tflint-99.88.77" / "LICENSE").is_file())
 
@@ -539,6 +578,7 @@ class UpdatePinsTests(unittest.TestCase):
         licenses, notices, old_version, failure = self.tflint_update(upstream)
 
         self.assertIsNone(failure)
+        self.assertTrue(all(f"/{'e' * 40}/" in url for url in upstream.urls))
         destination = licenses / "tflint-99.88.77"
         license_text = (destination / "LICENSE").read_bytes()
         busl_text = (destination / "LICENSE-BUSL").read_bytes()
@@ -567,6 +607,7 @@ class UpdatePinsTests(unittest.TestCase):
 
         self.assertIsInstance(failure, RuntimeError)
         self.assertIn("BUSL-1.1", str(failure))
+        self.assertEqual([], list(licenses.parent.glob(".update-pins-*")))
         self.assertTrue((licenses / f"tflint-{old_version}").is_dir())
         self.assertFalse((licenses / "tflint-99.88.77").exists())
 
@@ -668,6 +709,33 @@ class UpdatePinsTests(unittest.TestCase):
         self.assertEqual(original_dockerfile, dockerfile.read_bytes())
         self.assertTrue(licenses.is_dir())
         self.assertFalse((licenses / "rollback-marker").exists())
+
+    def test_unrestorable_backup_survives_and_text_files_still_roll_back(self):
+        temporary, root, dockerfile, _, licenses, _ = self.isolated_repository()
+        self.addCleanup(temporary.cleanup)
+        staged = root / "staged-licenses"
+        staged.mkdir()
+        original = dockerfile.read_bytes()
+        real_replace = UPDATE_PINS.os.replace
+
+        def fail_license_install_and_restore(source, destination):
+            if destination == licenses:
+                raise OSError("license directory locked")
+            return real_replace(source, destination)
+
+        with (
+            mock.patch.object(UPDATE_PINS, "LICENSES", licenses),
+            mock.patch.object(UPDATE_PINS.os, "replace", side_effect=fail_license_install_and_restore),
+        ):
+            with self.assertRaisesRegex(OSError, "license directory locked"):
+                UPDATE_PINS.commit_updates({dockerfile: "changed\n"}, staged)
+            self.assertEqual(original, dockerfile.read_bytes())
+            backup, = root.glob(f".{licenses.name}.backup-*")
+            self.assertTrue(list(backup.glob("tflint-*/LICENSE")))
+            with self.assertRaises(FileExistsError):
+                UPDATE_PINS.commit_updates({dockerfile: "changed\n"}, staged)
+            self.assertTrue(backup.is_dir())
+            self.assertEqual(original, dockerfile.read_bytes())
 
 
 if __name__ == "__main__":

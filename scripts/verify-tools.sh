@@ -96,14 +96,16 @@ EOF
 shellcheck "$temporary/check.sh"
 
 python - <<'PY'
+import sys
 import cfnlint
 import pylint
 
+assert sys.version_info[:2] == (3, 14)
 assert cfnlint.__package__ == "cfnlint"
 assert pylint.__package__ == "pylint"
 PY
-node -e 'if (process.versions.node.split(".")[0] < 20) process.exit(1)'
+node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
 git -C "$temporary" init --quiet
-zsh -ic 'test -n "$ZSH_VERSION" && test -d "$ZSH"'
+zsh -ic 'test -n "$ZSH_VERSION" && test -d "$ZSH" && (( $+functions[_zsh_autosuggest_start] && $+functions[_zsh_highlight] ))'
 test -d /home/devuser/.oh-my-zsh/custom/plugins/zsh-autosuggestions
 test -d /home/devuser/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting

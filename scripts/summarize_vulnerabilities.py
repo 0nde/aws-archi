@@ -19,6 +19,18 @@ def summarize_report(report: object, platform: str) -> str:
         raise ValueError("unsupported platform")
     if not isinstance(report, dict) or not isinstance(report.get("Results"), list):
         raise ValueError("report must be an object containing a Results array")
+    # Trivy can omit image metadata. Never label an explicitly different image
+    # as a successful scan of the requested platform.
+    metadata = report.get("Metadata", {})
+    if not isinstance(metadata, dict):
+        raise ValueError("Metadata must be an object when present")
+    image = metadata.get("ImageConfig", {})
+    if not isinstance(image, dict):
+        raise ValueError("ImageConfig must be an object when present")
+    operating_system, architecture = platform.split("/")
+    if (image.get("os", operating_system) != operating_system
+            or image.get("architecture", architecture) != architecture):
+        raise ValueError("report image does not match the requested platform")
     counts = {severity: [0, 0, 0] for severity in SEVERITIES}
     for result in report["Results"]:
         if not isinstance(result, dict):
